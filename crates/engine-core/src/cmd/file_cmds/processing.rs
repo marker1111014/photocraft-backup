@@ -317,6 +317,87 @@ fn run_processor_formats(s: &Session, inputs: &ProcessorInputs<'_>, output: &str
     Ok(json!({"files": files, "errors": errors}))
 }
 
+/// Processes open documents in memory for browser downloads (returns `(filename, bytes)` pairs and per-file errors).
+pub fn image_processor_export(s: &Session, p: &Value) -> Result<(Vec<(String, Vec<u8>)>, Vec<Value>)> {
+    let source = match p.get("source") {
+        None | Some(Value::Null) => "open",
+        Some(Value::String(src)) if matches!(src.as_str(), "current" | "open") => src.as_str(),
+        Some(Value::String(src)) if src == "folder" => {
+            return Err(image_processor_param("folder source is unavailable on the web"));
+        }
+        _ => return Err(image_processor_param("source must be current or open")),
+    };
+    let mut formats = Vec::new();
+    for (key, extension) in [("jpeg", "jpg"), ("psd", "psd"), ("tiff", "tif")] {
+        if let Some(options) = p.get(key)
+            && let Some(format) = processor_format(s, key, extension, options)?
+        {
+            formats.push(format);
+        }
+    }
+    if formats.is_empty() {
+        return Err(image_processor_param(IMAGE_PROCESSOR_NO_FORMAT));
+    }
+    let documents: Vec<&crate::DocState> = if source == "current" {
+        vec![s.active().ok_or(EngineError::NoDocument)?]
+    } else {
+        s.documents().iter().map(|st| &**st).collect()
+    };
+    if documents.is_empty() {
+        return Err(EngineError::NoDocument);
+    }
+    let mut exported = Vec::new();
+    let mut errors = Vec::new();
+    let mut used = std::collections::HashSet::new();
+    for format in &formats {
+        for state in &documents {
+            let base = super::paths::stem(state.path.as_deref().unwrap_or(&state.doc.name));
+            let base = super::paths::sanitize(if base.is_empty() { "Untitled" } else { &base });
+            let filename = unique_export_name(&base, format.extension, &mut used);
+            match export_one_copy(s, state, format, &filename) {
+                Ok(bytes) => exported.push((filename, bytes)),
+                Err(error) => errors.push(json!({"file": filename, "format": format.extension, "error": format!("{}: {error}", format.extension)})),
+            }
+        }
+    }
+    Ok((exported, errors))
+}
+
+fn unique_export_name(base: &str, ext: &str, used: &mut std::collections::HashSet<String>) -> String {
+    let candidate = format!("{base}.{ext}");
+    if used.insert(candidate.clone()) {
+        return candidate;
+    }
+    for index in 2.. {
+        let numbered = format!("{base}_{index}.{ext}");
+        if used.insert(numbered.clone()) {
+            return numbered;
+        }
+    }
+    candidate
+}
+
+fn export_one_copy(s: &Session, state: &crate::DocState, format: &ProcessorFormat, filename: &str) -> Result<Vec<u8>> {
+    let mut scratch = Session::new();
+    scratch.authorize = s.authorize;
+    scratch.prefs.edit(|prefs| *prefs = s.prefs().clone());
+    scratch.add_document(state.doc.as_ref().clone(), state.path.clone());
+    if let Some(floating) = crate::float_cmds::floating(state).cloned() {
+        let copy = scratch.active_mut().ok_or(EngineError::NoDocument)?;
+        copy.floating = Some(crate::float_cmds::Floating { revision: copy.revision, ..floating });
+        crate::float_cmds::drop_floating(&mut scratch)?;
+    }
+    if let Some(fit) = &format.fit {
+        fit_image(&mut scratch, fit)?;
+    }
+    if format.srgb {
+        scratch.execute("edit.convertToProfile", json!({"profile": "srgb", "flatten": true}))?;
+    }
+    let active = scratch.active().ok_or(EngineError::NoDocument)?;
+    let (bytes, _) = super::save::encode(&active.doc, filename, format.save)?;
+    Ok(bytes)
+}
+
 /// Auto-Align's `reference` for a stack of `n` files whose first file is the layer `first`: two files leave the choice
 /// to Auto-Align (its default, the bottom layer, is the reference the application was measured to use, #13995); three
 /// or more are not measured and keep today's reference, the first file.

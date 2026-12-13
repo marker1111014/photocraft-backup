@@ -159,6 +159,22 @@ impl PhotocraftApp {
         {
             return Err(tl!("Commit or cancel the transform first").into());
         }
+        if cfg!(target_arch = "wasm32") && id == crate::dialogs::image_processor_ui::COMMAND {
+            let (exported, errors) = photocraft_engine::file_cmds::image_processor_export(&self.session, &params).map_err(|e| e.to_string())?;
+            let write = self.services.write.as_mut().ok_or("no writer configured")?;
+            let mut files = Vec::with_capacity(exported.len());
+            for (filename, bytes) in exported {
+                write(&filename, &bytes)?;
+                files.push(filename);
+            }
+            self.ui.status = if files.is_empty() {
+                "Image Processor: no files exported".into()
+            } else {
+                format!("Image Processor: exported {} file(s)", files.len())
+            };
+            self.ui.status_error = !errors.is_empty() && files.is_empty();
+            return Ok(json!({"files": files, "errors": errors}));
+        }
         if let Some(r) = transform_tool::intercept(self, id) {
             return r;
         }

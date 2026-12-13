@@ -61,6 +61,7 @@ pub use paths::join;
 pub(crate) use paths::openable_name;
 pub use paths::sanitize;
 pub use paths::stem;
+pub use processing::image_processor_export;
 pub use paths::{
     extension, holds, holds_at, is_template, layered_extension, list_images, losses_at, portable_device_name, same_destination, same_file, saves_in_place,
     template_name, untitled_name,
